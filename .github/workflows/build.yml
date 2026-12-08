@@ -13,7 +13,7 @@ jobs:
     permissions:
       contents: write   # needed to create the release
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Toolchain
         run: |
@@ -44,7 +44,7 @@ jobs:
           kill "$PID"
 
       - name: Upload app
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: Retinize
           path: build/Retinize-*.zip
