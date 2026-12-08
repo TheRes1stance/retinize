@@ -2,8 +2,15 @@ name: Build
 
 on:
   push:
-  pull_request:
+    branches: [main]   # a push to main builds and publishes the release
+  pull_request:        # a pull request only builds (and tests)
   workflow_dispatch:
+
+# A new push to a pull request cancels its previous check if that one is still
+# queued or running: macOS runners are scarce. Builds of main are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
