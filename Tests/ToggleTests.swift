@@ -36,6 +36,13 @@ func toggleTests() {
                     .noHiDPIModes)
     }
 
+    test("a hidden mode for the panel's own size works without the override") {
+        // macOS's own mirroring mode (looks like 2560×1440 at 2×), read from the CGS list.
+        let modes = withoutOverride + [mode(2560, 1440, x: 2, 165)]
+        expectEqual(Toggle.plan(modes: modes, current: modes[0], preferred: nil, override: .notInstalled),
+                    .setMode(3))
+    }
+
     test("override status from the install time and the boot time") {
         let boot = Date(timeIntervalSince1970: 1_000_000)
         func record(_ t: TimeInterval) -> InstalledOverride {

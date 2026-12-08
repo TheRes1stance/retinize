@@ -1,13 +1,20 @@
 import AppKit
 import CoreGraphics
 
+/// A display mode Retinize can switch to: one CoreGraphics lists, or one only the
+/// private CGS API lists (see `Displays.modes(of:)`).
+enum DisplayModeHandle {
+    case listed(CGDisplayMode)
+    case hidden(Int32)   // CGS mode number
+}
+
 /// An external display that is connected right now.
 struct ConnectedDisplay {
     let id: CGDirectDisplayID
     let identity: DisplayIdentity
 }
 
-/// CoreGraphics access, public API only.
+/// CoreGraphics access. Public API, except for hidden modes (CGS, declared in PrivateAPI.h).
 @MainActor
 enum Displays {
     private static let nativeFlag: UInt32 = 0x0200_0000   // kDisplayModeNativeFlag (IOGraphicsTypes.h)
@@ -41,10 +48,41 @@ enum Displays {
         return "Display \(Override.hex(CGDisplayVendorNumber(id))):\(Override.hex(CGDisplayModelNumber(id)))"
     }
 
-    /// All modes, including the HiDPI duplicates macOS hides by default.
-    static func modes(of id: CGDirectDisplayID) -> [CGDisplayMode] {
+    private static func listedModes(of id: CGDirectDisplayID) -> [CGDisplayMode] {
         let options = [kCGDisplayShowDuplicateLowResolutionModes as String: true] as CFDictionary
         return (CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode]) ?? []
+    }
+
+    /// All modes: the ones CoreGraphics lists (with the HiDPI duplicates it hides by
+    /// default), plus HiDPI modes only the private CGS list has. macOS adds its own
+    /// HiDPI modes for mirroring to every display, marks them "valid for mirroring" and
+    /// leaves them out of the public list. On M1 and M2 one of them is the only way to get
+    /// looks like 2560×1440 rendered at 5120×2880 on a 1440p monitor. Switching to one
+    /// works like any other mode (BetterDisplay and displayplacer do the same).
+    static func modes(of id: CGDirectDisplayID) -> [(handle: DisplayModeHandle, info: ModeInfo)] {
+        let listed = listedModes(of: id)
+        var result = listed.map { (handle: DisplayModeHandle.listed($0), info: info($0)) }
+        let listedIDs = Set(listed.map(\.ioDisplayModeID))
+        // Only hidden modes of the panel's shape: the 4:3 ones would be letterboxed.
+        guard let panel = Modes.panelSize(result.map(\.info)) else { return result }
+
+        var count: Int32 = 0
+        CGSGetNumberOfDisplayModes(id, &count)
+        let length = Int32(MemoryLayout<CGSDisplayModeDescription>.size)
+        for index in 0..<max(count, 0) {
+            var mode = CGSDisplayModeDescription()
+            CGSGetDisplayModeDescriptionOfLength(id, index, &mode, length)
+            guard mode.density == 2, mode.width > 0, mode.height > 0, mode.flags & 1 != 0,   // kDisplayModeValidFlag
+                  Int(mode.width) * panel.height == Int(mode.height) * panel.width,
+                  !listedIDs.contains(Int32(bitPattern: mode.mode))
+            else { continue }
+            let info = ModeInfo(width: Int(mode.width), height: Int(mode.height),
+                                pixelWidth: Int(mode.width) * 2, pixelHeight: Int(mode.height) * 2,
+                                refreshRate: Double(mode.freq),
+                                isNativeFlag: mode.flags & nativeFlag != 0, isUsable: true)
+            result.append((handle: .hidden(Int32(bitPattern: mode.mode)), info: info))
+        }
+        return result
     }
 
     static func info(_ mode: CGDisplayMode) -> ModeInfo {
@@ -59,13 +97,25 @@ enum Displays {
         CGDisplayCopyDisplayMode(id).map(info)
     }
 
+    /// One display configuration transaction.
+    @discardableResult
+    static func configure(_ option: CGConfigureOption, _ body: (CGDisplayConfigRef?) -> Void) -> CGError {
+        var config: CGDisplayConfigRef?
+        let begin = CGBeginDisplayConfiguration(&config)
+        guard begin == .success else { return begin }
+        body(config)
+        return CGCompleteDisplayConfiguration(config, option)
+    }
+
     /// Switches the mode and keeps it across logins and reboots.
     @discardableResult
-    static func setMode(_ mode: CGDisplayMode, on id: CGDirectDisplayID) -> Bool {
-        var config: CGDisplayConfigRef?
-        guard CGBeginDisplayConfiguration(&config) == .success else { return false }
-        CGConfigureDisplayWithDisplayMode(config, id, mode, nil)
-        let result = CGCompleteDisplayConfiguration(config, .permanently)
+    static func setMode(_ mode: DisplayModeHandle, on id: CGDirectDisplayID) -> Bool {
+        let result = configure(.permanently) { config in
+            switch mode {
+            case .listed(let mode): CGConfigureDisplayWithDisplayMode(config, id, mode, nil)
+            case .hidden(let number): CGSConfigureDisplayMode(config, id, number)
+            }
+        }
         if result != .success { NSLog("Retinize: mode switch failed, CGError \(result.rawValue)") }
         return result == .success
     }

@@ -19,6 +19,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private let store = Store()
     private lazy var installer = OverrideInstaller(store: store)
+    private let about = AboutWindow()
     private var statusItem: NSStatusItem!
     private let menu = NSMenu()
     private var busy = false   // an install or removal is waiting for the password prompt
@@ -52,7 +53,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private struct Snapshot {
         let display: ConnectedDisplay
-        let cgModes: [CGDisplayMode]
+        let handles: [DisplayModeHandle]   // parallel to `modes`
         let modes: [ModeInfo]
         let current: ModeInfo?
         let panel: Size?
@@ -85,9 +86,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func snapshot() -> Snapshot? {
         guard let display = targetDisplay() else { return nil }
-        let cgModes = Displays.modes(of: display.id)
-        let modes = cgModes.map(Displays.info)
-        return Snapshot(display: display, cgModes: cgModes, modes: modes,
+        let all = Displays.modes(of: display.id)
+        let modes = all.map(\.info)
+        return Snapshot(display: display, handles: all.map(\.handle), modes: modes,
                         current: Displays.currentMode(of: display.id), panel: Modes.panelSize(modes))
     }
 
@@ -127,8 +128,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func apply(_ index: Int, on snap: Snapshot) {
+        guard snap.handles.indices.contains(index) else { return }
         let mode = snap.modes[index]
-        guard Displays.setMode(snap.cgModes[index], on: snap.display.id) else {
+        guard Displays.setMode(snap.handles[index], on: snap.display.id) else {
             showAlert("Can't switch \(snap.name)", "macOS refused the \(mode.points) mode.")
             return
         }
@@ -140,7 +142,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func chooseSize(_ item: NSMenuItem) {
-        guard let snap = snapshot() else { return }
+        guard !busy, let snap = snapshot() else { return }
         let size = Size(item.tag / 100_000, item.tag % 100_000)
         var settings = store.settings(for: snap.identity) ?? DisplaySettings()
         settings.size = size
@@ -169,8 +171,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let reinstall = store.installedOverride(for: identity) != nil
         let foreign = !reinstall && OverrideInstaller.fileExists(for: identity)
 
-        var text = "After a restart macOS offers these HiDPI sizes for this monitor model:\n"
+        var text = "After a restart macOS can offer these HiDPI sizes for this monitor model:\n"
             + sizes.map(\.description).joined(separator: ", ")
+            + "\n\nmacOS can drop some of them (M1 and M2 drop looks like \(panel) rendered at \(panel.backing)), "
+            + "but often has its own hidden mode for the monitor's own size, which Retinize uses."
             + "\n\nRetinize writes one file to \(Override.base) and asks for your administrator password."
         if foreign {
             text += "\n\nAnother override for this model already exists (BetterDisplay or a similar tool may have written it). Retinize keeps a copy and puts it back if you remove Retinize's override."
@@ -257,17 +261,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         defer { updateIcon() }
         guard !busy, let snap = snapshot(), let settings = store.settings(for: snap.identity),
               let index = Toggle.restore(enabled: settings.enabled, size: settings.size,
-                                         modes: snap.modes, current: snap.current)
+                                         modes: snap.modes, current: snap.current),
+              snap.handles.indices.contains(index)
         else { return }
-        Displays.setMode(snap.cgModes[index], on: snap.display.id)
+        Displays.setMode(snap.handles[index], on: snap.display.id)
     }
 
     /// The user changed the resolution elsewhere (e.g. System Settings): remember it.
     private func rememberSystemState() {
         defer { updateIcon() }
-        guard Date() >= syncSuppressedUntil, let snap = snapshot(), let state = snap.state else { return }
+        guard Date() >= syncSuppressedUntil, !busy, let snap = snapshot(), let state = snap.state else { return }
         var settings = store.settings(for: snap.identity) ?? DisplaySettings()
-        if case .hiDPI(let size) = state {
+        if let size = state.hiDPISize {
             settings.enabled = true
             settings.size = size
         } else {
@@ -298,17 +303,21 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         button.image = state?.isHiDPI == true ? Self.onIcon : Self.offIcon
         button.appearsDisabled = snap == nil || busy
         if let snap {
-            button.toolTip = "\(snap.name): " + Self.describe(state)
+            button.toolTip = "\(snap.name): " + Self.describe(snap)
         } else {
             button.toolTip = "Retinize: no external display"
         }
     }
 
-    private static func describe(_ state: DisplayState?) -> String {
-        switch state {
-        case .hiDPI(let size)?: return "HiDPI on, looks like \(size)"
-        case .native?: return "HiDPI off"
-        default: return "HiDPI off (scaled resolution)"
+    /// E.g. "HiDPI on, looks like 2304×1296, rendered at 4608×2592".
+    private static func describe(_ snap: Snapshot) -> String {
+        let rendered = snap.current.map { ", rendered at \($0.pixels)" } ?? ""
+        switch snap.state {
+        case .hiDPI(let size)?: return "HiDPI on, looks like \(size)" + rendered
+        case .native?: return "HiDPI off" + rendered
+        default:
+            let looks = snap.current.map { ", looks like \($0.points)" } ?? ""
+            return "HiDPI off" + looks + rendered
         }
     }
 
@@ -338,7 +347,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let snap = snapshot()
 
         if let snap {
-            menu.addItem(item("\(snap.name): " + Self.describe(snap.state), nil))
+            menu.addItem(item("\(snap.name): " + Self.describe(snap), nil))
             menu.addItem(.separator())
             let on = snap.state?.isHiDPI == true
             menu.addItem(item(on ? "Turn HiDPI Off" : "Turn HiDPI On", busy ? nil : #selector(toggle)))
@@ -388,9 +397,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         login.state = status == .enabled ? .on : .off
         if status == .requiresApproval { login.title = "Launch at Login (approve in System Settings)" }
         menu.addItem(login)
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-        menu.addItem(item("Retinize \(version)", nil))
-        menu.addItem(item("Quit Retinize", #selector(NSApplication.terminate(_:)), key: "q"))
+        menu.addItem(.separator())
+        menu.addItem(item("About", #selector(showAbout)))
+        menu.addItem(item("Quit", #selector(NSApplication.terminate(_:)), key: "q"))
         menu.items.last?.target = NSApp
     }
 
@@ -398,33 +407,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let parent = item("Size", nil)
         parent.isEnabled = true
         let sizes = NSMenu()
-        let available = snap.hiDPISizes
-        guard let panel = snap.panel, !available.isEmpty else {
+        guard let panel = snap.panel, !snap.hiDPISizes.isEmpty else {
             sizes.addItem(item("No HiDPI sizes yet: install the override", nil))
             parent.submenu = sizes
             return parent
         }
-        let builtin = Displays.builtinLooksLike()
-        let chosen: Size? = {
-            if case .hiDPI(let size)? = snap.state { return size }
-            return Toggle.targetSize(preferred: store.settings(for: snap.identity)?.size, panel: panel)
-        }()
-        for size in available {
-            var title = "Looks like \(size)"
-            if size.isPixelExact(on: panel) { title += "  ✦" }
-            if size == builtin { title += "  (same as MacBook)" }
-            let entry = item(title, busy ? nil : #selector(chooseSize(_:)))
+        let chosen = snap.state?.hiDPISize
+            ?? Toggle.targetSize(preferred: store.settings(for: snap.identity)?.size, panel: panel)
+        for size in snap.hiDPISizes {
+            let entry = item("Looks like \(size), rendered at \(size.backing)", busy ? nil : #selector(chooseSize(_:)))
             entry.tag = size.width * 100_000 + size.height
             entry.state = size == chosen ? .on : .off
             sizes.addItem(entry)
         }
-        if available.contains(where: { $0.isPixelExact(on: panel) }) {
-            sizes.addItem(.separator())
-            sizes.addItem(item("✦ pixel-exact: sharpest", nil))
-        }
         parent.submenu = sizes
         return parent
     }
+
+    @objc private func showAbout() { about.show() }
 
     @objc private func toggleLogin() {
         let service = SMAppService.mainApp

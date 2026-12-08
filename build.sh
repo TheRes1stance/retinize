@@ -76,6 +76,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
   -O -whole-module-optimization \
   -module-name "$NAME" \
   -o "$APP/Contents/MacOS/$NAME" \
+  -import-objc-header "$SRC/PrivateAPI.h" \
   "$SRC"/*.swift "$SRC"/Core/*.swift
 strip -x "$APP/Contents/MacOS/$NAME"
 

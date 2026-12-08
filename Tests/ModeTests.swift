@@ -52,6 +52,8 @@ func modeTests() {
         expectEqual(Modes.state(of: withOverride[4], panel: panel), .hiDPI(Size(1920, 1080)))
         expect(DisplayState.hiDPI(panel).isHiDPI)
         expect(!DisplayState.native.isHiDPI)
+        expectEqual(DisplayState.hiDPI(panel).hiDPISize, panel)
+        expect(DisplayState.other.hiDPISize == nil)
     }
 
     test("best mode prefers the highest refresh rate") {

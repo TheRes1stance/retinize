@@ -21,9 +21,11 @@ enum DisplayState: Equatable, Sendable {
     case native        // the panel's own resolution at 1×
     case other         // any other 1× or scaled mode
 
-    var isHiDPI: Bool {
-        if case .hiDPI = self { return true }
-        return false
+    var isHiDPI: Bool { hiDPISize != nil }
+
+    var hiDPISize: Size? {
+        if case .hiDPI(let size) = self { return size }
+        return nil
     }
 }
 

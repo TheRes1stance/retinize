@@ -17,15 +17,6 @@ struct Size: Hashable, Codable, Sendable, CustomStringConvertible {
     var backing: Size { Size(width * 2, height * 2) }
 
     func fits(in panel: Size) -> Bool { width <= panel.width && height <= panel.height }
-
-    /// The 2× backing store maps onto the panel at the same integer ratio in both
-    /// directions, so nothing is resampled (e.g. 2560×1440 or 1280×720 on a 1440p panel).
-    func isPixelExact(on panel: Size) -> Bool {
-        let b = backing
-        guard panel.width > 0, panel.height > 0,
-              b.width * panel.height == b.height * panel.width else { return false }
-        return b.width % panel.width == 0 || panel.width % b.width == 0
-    }
 }
 
 /// The "looks like" sizes Retinize writes into a display override.
