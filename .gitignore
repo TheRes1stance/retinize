@@ -1,0 +1,7 @@
+## Build generated
+build/
+
+## Other
+.DS_Store
+.env
+CLAUDE.md
